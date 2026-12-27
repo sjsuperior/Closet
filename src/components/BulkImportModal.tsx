@@ -127,7 +127,10 @@ export function BulkImportModal({
   const [isDragging, setIsDragging] = useState(false);
   const [preparing, setPreparing] = useState<{ done: number; total: number } | null>(null);
   const [queueState, setQueueState] = useState<'idle' | 'running' | 'paused' | 'canceled'>('idle');
+  const [paceMode, setPaceMode] = useState<'gentle' | 'slow' | 'fast'>('gentle');
+  const [paceWait, setPaceWait] = useState<number | null>(null);
   const [rateLimitWait, setRateLimitWait] = useState<number | null>(null);
+  const [dailyLimitHit, setDailyLimitHit] = useState(false);
   const [notice, setNotice] = useState<{ type: 'info' | 'ok' | 'error'; text: string } | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [confirmClear, setConfirmClear] = useState(false);
@@ -136,7 +139,12 @@ export function BulkImportModal({
   const pauseRef = useRef(false);
   const cancelRef = useRef(false);
   const runningRef = useRef(false);
+  const paceMsRef = useRef(6000);
   const hydratedSessionIdRef = useRef<string | null>(initialSession?.id ?? null);
+
+  useEffect(() => {
+    paceMsRef.current = paceMode === 'slow' ? 12000 : paceMode === 'fast' ? 1500 : 6000;
+  }, [paceMode]);
 
   useEffect(() => {
     draftsRef.current = drafts;
@@ -304,6 +312,29 @@ export function BulkImportModal({
       setQueueState('running');
       setNotice(null);
       setRateLimitWait(null);
+      setPaceWait(null);
+      setDailyLimitHit(false);
+      let stoppedForDailyLimit = false;
+
+      const waitWithCountdown = async (
+        totalSeconds: number,
+        onTick: (secLeft: number | null) => void
+      ): Promise<boolean> => {
+        for (let s = totalSeconds; s > 0; s--) {
+          if (pauseRef.current || cancelRef.current) {
+            onTick(null);
+            return false;
+          }
+          onTick(s);
+          const ok = await sleepAbortable(1000, () => pauseRef.current || cancelRef.current);
+          if (!ok) {
+            onTick(null);
+            return false;
+          }
+        }
+        onTick(null);
+        return true;
+      };
 
       try {
         while (true) {
@@ -314,10 +345,11 @@ export function BulkImportModal({
 
           updateDraft(nextDraft.id, { status: 'processing', error: undefined });
 
+          // Allow up to 4 total tries (initial + up to 3 automatic per-minute token-reset waits)
           let attempts = 0;
           let handled = false;
 
-          while (!handled && attempts < 2) {
+          while (!handled && attempts < 4) {
             attempts++;
             try {
               // Strictly sends ONLY the single photograph being analyzed
@@ -352,30 +384,46 @@ export function BulkImportModal({
                 break;
               }
 
-              // Honor HTTP 429 Retry-After with live countdown, never switching to a paid model
-              if (apiErr && apiErr.status === 429 && attempts < 2) {
-                const waitSec = Math.max(2, Math.min(apiErr.retryAfterSeconds ?? 10, 120));
-                for (let s = waitSec; s > 0; s--) {
-                  if (pauseRef.current || cancelRef.current) {
-                    updateDraft(nextDraft.id, {
-                      status: 'pending',
-                      error: 'Paused during rate-limit wait.',
-                    });
-                    handled = true;
-                    break;
-                  }
-                  setRateLimitWait(s);
-                  const ok = await sleepAbortable(1000, () => pauseRef.current || cancelRef.current);
-                  if (!ok) {
-                    updateDraft(nextDraft.id, {
-                      status: 'pending',
-                      error: 'Paused during rate-limit wait.',
-                    });
-                    handled = true;
-                    break;
-                  }
+              // DAILY limit reached: NEVER wait until tomorrow — pause immediately and keep progress safe
+              if (
+                apiErr &&
+                apiErr.status === 429 &&
+                (apiErr.rateLimitKind === 'daily' ||
+                  (apiErr.retryAfterSeconds !== undefined && apiErr.retryAfterSeconds > 600))
+              ) {
+                stoppedForDailyLimit = true;
+                setDailyLimitHit(true);
+                pauseRef.current = true;
+                updateDraft(nextDraft.id, {
+                  status: 'pending',
+                  error: 'Daily limit reached — left queued for tomorrow.',
+                });
+                setNotice({
+                  type: 'error',
+                  text: 'Daily AI limit reached, so the queue stopped automatically instead of waiting until tomorrow. Completed items are ready to review and save, and your remaining photos stay saved to resume tomorrow.',
+                });
+                handled = true;
+                break;
+              }
+
+              // PER-MINUTE token/request limit reached: wait until reset (or next minute) & auto-resume
+              if (apiErr && apiErr.status === 429 && attempts < 4) {
+                const secondsToNextMinute = 60 - new Date().getSeconds() + 3;
+                const suggested =
+                  apiErr.retryAfterSeconds !== undefined && apiErr.retryAfterSeconds > 0
+                    ? Math.ceil(apiErr.retryAfterSeconds) + 2
+                    : secondsToNextMinute;
+                const waitSec = Math.max(5, Math.min(suggested, 120));
+
+                const finishedWait = await waitWithCountdown(waitSec, setRateLimitWait);
+                if (!finishedWait) {
+                  updateDraft(nextDraft.id, {
+                    status: 'pending',
+                    error: 'Paused while waiting for the per-minute limit to reset.',
+                  });
+                  handled = true;
+                  break;
                 }
-                setRateLimitWait(null);
                 continue;
               }
 
@@ -392,18 +440,32 @@ export function BulkImportModal({
 
           if (pauseRef.current || cancelRef.current) break;
 
-          // Gentle spacing between sequential requests for free-tier stability
-          await sleepAbortable(450, () => pauseRef.current || cancelRef.current);
+          // Only pace if there is another pending photo waiting
+          const hasMore = draftsRef.current.some((d) => d.status === 'pending');
+          if (hasMore) {
+            const delayMs = paceMsRef.current;
+            if (delayMs >= 2000) {
+              const sec = Math.ceil(delayMs / 1000);
+              const ok = await waitWithCountdown(sec, setPaceWait);
+              if (!ok) break;
+            } else {
+              const ok = await sleepAbortable(delayMs, () => pauseRef.current || cancelRef.current);
+              if (!ok) break;
+            }
+          }
         }
       } finally {
         runningRef.current = false;
         setRateLimitWait(null);
+        setPaceWait(null);
         if (cancelRef.current) {
           setQueueState('canceled');
           setNotice({
             type: 'info',
             text: 'Import stopped. Completed items are preserved — you can review, save, or resume anytime.',
           });
+        } else if (stoppedForDailyLimit) {
+          setQueueState('paused');
         } else if (pauseRef.current) {
           setQueueState('paused');
           setNotice((prev) =>
@@ -747,11 +809,46 @@ export function BulkImportModal({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#757570] tabular-nums">
                   <span>{progressPct}% processed sequentially (never sends your whole closet)</span>
-                  {rateLimitWait !== null && (
+                  {rateLimitWait !== null ? (
                     <span className="text-[#6B2737] font-medium">
-                      Rate limit reached — retrying automatically in {rateLimitWait}s
+                      Per-minute token limit reached — auto-resuming in {rateLimitWait}s
                     </span>
-                  )}
+                  ) : paceWait !== null ? (
+                    <span className="text-[#4A4A46] font-medium">
+                      Slow pacing active — next photo in {paceWait}s
+                    </span>
+                  ) : dailyLimitHit ? (
+                    <span className="text-[#6B2737] font-medium">
+                      Daily limit reached — paused until tomorrow
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              {/* Request Pacing Selector (prevents hitting per-minute token limits) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs border-t border-[#EFEFEC]">
+                <span className="text-[#5C5C58] font-medium">Request speed</span>
+                <div className="inline-flex rounded-lg border border-[#E5E5E2] overflow-hidden bg-[#F8F8F7]">
+                  {(
+                    [
+                      { id: 'slow', label: 'Slow (12s)' },
+                      { id: 'gentle', label: 'Gentle (6s)' },
+                      { id: 'fast', label: 'Fast (1.5s)' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPaceMode(opt.id)}
+                      className={`px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                        paceMode === opt.id
+                          ? 'bg-[#141413] text-white'
+                          : 'text-[#5C5C58] hover:text-[#141413]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 

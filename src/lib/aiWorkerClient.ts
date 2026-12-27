@@ -131,57 +131,136 @@ export function selectRelevantWardrobeSubset(
   }));
 }
 
+export function getCurrentOrigin(): string {
+  if (typeof window === 'undefined' || !window.location?.origin) return '';
+  return window.location.origin;
+}
+
+function formatNetworkError(workerOrigin: string): string {
+  const siteOrigin = getCurrentOrigin();
+  const originHint = siteOrigin
+    ? ` If you are testing from "${siteOrigin}", make sure that exact address is in your Worker's ALLOWED_ORIGINS list (your live GitHub Pages site origin may be different from AI Studio preview).`
+    : '';
+  return `Could not reach ${workerOrigin} from this browser tab. This is usually a CORS block (origin not allowed in your Worker), a mistyped Worker URL, or a network/ad-blocker restriction.${originHint}`;
+}
+
 export async function testWorkerHealth(workerUrl: string): Promise<{ ok: boolean; message: string }> {
   const check = validateWorkerUrl(workerUrl);
   if (!check.valid) {
     return { ok: false, message: check.error || 'Invalid Worker URL.' };
   }
   try {
-    const resp = await fetch(`${check.normalized}/health`, { method: 'GET' });
-    const data = (await resp.json()) as { ok?: boolean; status?: string };
+    const resp = await fetch(`${check.normalized}/health`, { method: 'GET', mode: 'cors' });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: { code?: string; message?: string };
+    };
+    if (resp.status === 403 || data?.error?.code === 'ORIGIN_NOT_ALLOWED') {
+      const siteOrigin = getCurrentOrigin();
+      return {
+        ok: false,
+        message: `Blocked by Worker CORS settings: "${siteOrigin}" is not in ALLOWED_ORIGINS. Open your live GitHub Pages site or add that exact origin in Cloudflare.`,
+      };
+    }
     if (!resp.ok || !data?.ok) {
-      return { ok: false, message: `Worker responded with status ${resp.status}.` };
+      return {
+        ok: false,
+        message: data?.error?.message || `Worker responded with status ${resp.status}.`,
+      };
     }
     return { ok: true, message: 'Worker is reachable and ready.' };
   } catch {
     return {
       ok: false,
-      message:
-        'Could not reach the Worker URL. Confirm the address is correct and that you are online.',
+      message: formatNetworkError(check.normalized),
     };
   }
 }
+
+export type RateLimitKind = 'per_minute' | 'daily' | 'unknown';
 
 export class WorkerApiError extends Error {
   status: number;
   code?: string;
   retryAfterSeconds?: number;
+  rateLimitKind?: RateLimitKind;
 
   constructor(
     message: string,
-    options: { status: number; code?: string; retryAfterSeconds?: number }
+    options: {
+      status: number;
+      code?: string;
+      retryAfterSeconds?: number;
+      rateLimitKind?: RateLimitKind;
+    }
   ) {
     super(message);
     this.name = 'WorkerApiError';
     this.status = options.status;
     this.code = options.code;
     this.retryAfterSeconds = options.retryAfterSeconds;
+    this.rateLimitKind = options.rateLimitKind;
   }
 }
 
 function parseRetryAfterHeader(headerValue: string | null): number | undefined {
   if (!headerValue) return undefined;
   const trimmed = headerValue.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 120) : undefined;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Math.ceil(Number(trimmed));
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
   }
   const dateMs = Date.parse(trimmed);
   if (!Number.isNaN(dateMs)) {
     const diffSec = Math.ceil((dateMs - Date.now()) / 1000);
-    return diffSec > 0 ? Math.min(diffSec, 120) : 1;
+    return diffSec > 0 ? diffSec : 1;
   }
   return undefined;
+}
+
+/**
+ * Parses durations from upstream rate-limit messages such as:
+ * "Please try again in 14.2s", "try again in 1m22s", "try again in 2h15m".
+ */
+function parseRetrySecondsFromMessage(message: string): number | undefined {
+  const match = message.match(/try again in\s+((?:\d+(?:\.\d+)?h)?(?:\d+(?:\.\d+)?m)?(?:\d+(?:\.\d+)?s)?)/i);
+  if (!match || !match[1]) return undefined;
+  const token = match[1];
+  let total = 0;
+  const hours = token.match(/(\d+(?:\.\d+)?)h/i);
+  const mins = token.match(/(\d+(?:\.\d+)?)m/i);
+  const secs = token.match(/(\d+(?:\.\d+)?)s/i);
+  if (hours) total += Number(hours[1]) * 3600;
+  if (mins) total += Number(mins[1]) * 60;
+  if (secs) total += Number(secs[1]);
+  return total > 0 ? Math.ceil(total) : undefined;
+}
+
+export function classifyRateLimit(
+  message: string,
+  code: string | undefined,
+  retryAfterSeconds: number | undefined
+): { kind: RateLimitKind; waitSeconds?: number } {
+  const hay = `${code || ''} ${message || ''}`.toLowerCase();
+
+  // Explicit daily limits (tokens per day / requests per day / TPD / RPD) or very long waits (>10 min)
+  if (
+    /\b(tpd|rpd)\b|per day|daily|tokens per day|requests per day|quota exceeded for the day|daily limit/.test(hay) ||
+    (retryAfterSeconds !== undefined && retryAfterSeconds > 600)
+  ) {
+    return { kind: 'daily', waitSeconds: retryAfterSeconds };
+  }
+
+  // Explicit per-minute limits (tokens per minute / requests per minute / TPM / RPM)
+  if (
+    /\b(tpm|rpm)\b|per minute|per-minute|tokens per minute|requests per minute|minute limit/.test(hay) ||
+    (retryAfterSeconds !== undefined && retryAfterSeconds <= 180)
+  ) {
+    return { kind: 'per_minute', waitSeconds: retryAfterSeconds };
+  }
+
+  // Unknown 429 — treat as short per-minute wait only when no huge Retry-After is present
+  return { kind: 'unknown', waitSeconds: retryAfterSeconds };
 }
 
 async function callWorker<T>(
@@ -199,14 +278,23 @@ async function callWorker<T>(
     );
   }
 
-  const resp = await fetch(check.normalized, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${config.accessToken.trim()}`,
-    },
-    body: JSON.stringify(payload),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(check.normalized, {
+      method: 'POST',
+      mode: 'cors',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.accessToken.trim()}`,
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new WorkerApiError(formatNetworkError(check.normalized), {
+      status: 0,
+      code: 'NETWORK_OR_CORS',
+    });
+  }
 
   let body: { ok?: boolean; data?: T; error?: { code?: string; message?: string; retryAfter?: number } } = {};
   try {
@@ -217,11 +305,13 @@ async function callWorker<T>(
 
   if (!resp.ok || !body.ok) {
     const code = body?.error?.code;
+    const rawMsg = body?.error?.message || '';
     const retryAfterSeconds =
       parseRetryAfterHeader(resp.headers.get('Retry-After')) ??
       (typeof body?.error?.retryAfter === 'number' && body.error.retryAfter > 0
-        ? Math.min(Math.ceil(body.error.retryAfter), 120)
-        : undefined);
+        ? Math.ceil(body.error.retryAfter)
+        : undefined) ??
+      parseRetrySecondsFromMessage(rawMsg);
 
     if (resp.status === 401 || code === 'UNAUTHORIZED') {
       throw new WorkerApiError(
@@ -236,9 +326,18 @@ async function callWorker<T>(
       );
     }
     if (resp.status === 429 || code === 'RATE_LIMITED' || code === 'UPSTREAM_RATE_LIMITED') {
+      const classified = classifyRateLimit(rawMsg, code, retryAfterSeconds);
       throw new WorkerApiError(
-        body?.error?.message || 'Rate limit reached. Please wait a moment before retrying.',
-        { status: 429, code: code || 'RATE_LIMITED', retryAfterSeconds: retryAfterSeconds ?? 10 }
+        rawMsg ||
+          (classified.kind === 'daily'
+            ? 'Daily AI rate limit reached. Try again tomorrow.'
+            : 'Per-minute rate limit reached. Waiting for the limit to reset.'),
+        {
+          status: 429,
+          code: code || 'RATE_LIMITED',
+          retryAfterSeconds: classified.waitSeconds,
+          rateLimitKind: classified.kind,
+        }
       );
     }
     if (resp.status === 413 || code === 'PAYLOAD_TOO_LARGE') {

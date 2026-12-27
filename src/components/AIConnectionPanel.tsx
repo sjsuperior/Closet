@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { X, Eye, EyeOff, Check, AlertCircle, Shield, Loader2 } from 'lucide-react';
-import { testWorkerHealth, validateWorkerUrl } from '../lib/aiWorkerClient';
+import { X, Eye, EyeOff, Check, AlertCircle, Shield, Loader2, Copy } from 'lucide-react';
+import { getCurrentOrigin, testWorkerHealth, validateWorkerUrl } from '../lib/aiWorkerClient';
 
 interface AIConnectionModalProps {
   open: boolean;
@@ -23,7 +23,9 @@ export function AIConnectionModal({
   const [tokenInput, setTokenInput] = useState(accessToken);
   const [showToken, setShowToken] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [copiedOrigin, setCopiedOrigin] = useState(false);
   const [status, setStatus] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const currentOrigin = getCurrentOrigin();
 
   useEffect(() => {
     if (open) {
@@ -128,6 +130,26 @@ export function AIConnectionModal({
                 Test
               </button>
             </div>
+            {currentOrigin && (
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-[11px] text-[#757570]">
+                <span className="break-all">
+                  This site&apos;s origin: <strong className="font-medium text-[#4A4A46]">{currentOrigin}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(currentOrigin).then(() => {
+                      setCopiedOrigin(true);
+                      window.setTimeout(() => setCopiedOrigin(false), 1800);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 font-medium text-[#141413] hover:text-[#6B2737] shrink-0"
+                >
+                  {copiedOrigin ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  {copiedOrigin ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            )}
           </label>
 
           <label className="block">
