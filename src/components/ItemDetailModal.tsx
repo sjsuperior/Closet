@@ -231,6 +231,9 @@ export function ItemDetailModal({
                   </h2>
                   <p className="text-sm text-[#5C5C58] mt-1.5">
                     {item.color}
+                    {item.secondaryColors && item.secondaryColors.length > 0 && (
+                      <span className="text-[#757570]"> ({item.secondaryColors.join(', ')})</span>
+                    )}
                     <span aria-hidden="true" className="mx-1.5">·</span>
                     {item.pattern}
                     <span aria-hidden="true" className="mx-1.5">·</span>

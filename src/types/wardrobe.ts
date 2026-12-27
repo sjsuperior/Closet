@@ -77,6 +77,7 @@ export interface ClothingItem {
   name: string;
   category: ClothingCategory;
   color: string;
+  secondaryColors?: string[];
   pattern: string;
   material: string;
   style: string;
@@ -87,6 +88,7 @@ export interface ClothingItem {
   size?: string;
   notes?: string;
   imageUrl: string;
+  imageHash?: string;
   favorite?: boolean;
   isSample?: boolean;
   createdAt: string;
@@ -186,6 +188,41 @@ export interface WardrobeState {
   styleProfile: StyleProfile;
   stylistHistory: StylistMessage[];
   samplesDismissed?: boolean;
+}
+
+export type BulkImportStatus = 'pending' | 'processing' | 'done' | 'failed';
+
+export interface BulkImportDraft {
+  id: string;
+  fileName: string;
+  displayImageUrl: string;
+  aiImageUrl: string;
+  aiSizeBytes: number;
+  imageHash: string;
+  status: BulkImportStatus;
+  error?: string;
+  selected: boolean;
+  isDuplicate: boolean;
+  duplicateReason?: string;
+  name: string;
+  category: ClothingCategory;
+  color: string;
+  secondaryColors: string[];
+  pattern: string;
+  material: string;
+  style: string;
+  seasons: Season[];
+  occasions: Occasion[];
+  formality: Formality;
+  brand: string;
+  size: string;
+  notes: string;
+}
+
+export interface BulkImportSession {
+  id: string;
+  updatedAt: string;
+  drafts: BulkImportDraft[];
 }
 
 export type ActiveView =

@@ -1,11 +1,13 @@
-import type { WardrobeState } from '../types/wardrobe';
+import type { BulkImportSession, WardrobeState } from '../types/wardrobe';
 import { createInitialWardrobeState } from './sampleData';
 import { estimateBytes } from './imageUtils';
 
 const DB_NAME = 'my-virtual-closet-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'wardrobe_state';
+const BULK_STORE_NAME = 'bulk_import_session';
 const STATE_KEY = 'current_state';
+const BULK_SESSION_KEY = 'active_session';
 const FALLBACK_LS_KEY = 'my_virtual_closet_fallback_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -19,6 +21,9 @@ function openDatabase(): Promise<IDBDatabase> {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(BULK_STORE_NAME)) {
+        db.createObjectStore(BULK_STORE_NAME);
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -187,3 +192,64 @@ export function mergeWardrobeStates(current: WardrobeState, incoming: WardrobeSt
     samplesDismissed: current.samplesDismissed || incoming.samplesDismissed,
   };
 }
+
+/**
+ * Persists an in-progress bulk import session inside the EXISTING IndexedDB database.
+ * Note: Never stores CLOSET_ACCESS_TOKEN — only drafts, optimization metadata, and tags.
+ */
+export async function loadBulkImportSession(): Promise<BulkImportSession | null> {
+  try {
+    const db = await openDatabase();
+    return await new Promise<BulkImportSession | null>((resolve) => {
+      const tx = db.transaction(BULK_STORE_NAME, 'readonly');
+      const store = tx.objectStore(BULK_STORE_NAME);
+      const req = store.get(BULK_SESSION_KEY);
+      req.onsuccess = () => {
+        const res = req.result as BulkImportSession | undefined;
+        if (!res || !Array.isArray(res.drafts) || res.drafts.length === 0) {
+          resolve(null);
+          return;
+        }
+        // Any photo left mid-flight when the browser closed resets safely to pending
+        const normalizedDrafts = res.drafts.map((d) =>
+          d.status === 'processing' ? { ...d, status: 'pending' as const } : d
+        );
+        resolve({ ...res, drafts: normalizedDrafts });
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveBulkImportSession(session: BulkImportSession): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(BULK_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(BULK_STORE_NAME);
+      const req = store.put(session, BULK_SESSION_KEY);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error || new Error('Failed to save import progress.'));
+    });
+  } catch {
+    // Non-fatal: in-memory session continues even if browser blocks storage
+  }
+}
+
+export async function clearBulkImportSession(): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(BULK_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(BULK_STORE_NAME);
+      const req = store.delete(BULK_SESSION_KEY);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}
+

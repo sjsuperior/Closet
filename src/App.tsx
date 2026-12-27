@@ -19,6 +19,7 @@ import {
   getSlotForCategory,
   itemIdsToSlots,
   type ActiveView,
+  type BulkImportSession,
   type CalendarEntry,
   type ClothingItem,
   type Outfit,
@@ -29,6 +30,7 @@ import {
   type WardrobeState,
 } from './types/wardrobe';
 import {
+  loadBulkImportSession,
   loadWardrobeState,
   mergeWardrobeStates,
   saveWardrobeState,
@@ -42,6 +44,7 @@ import { CollectionsView } from './views/CollectionsView';
 import { StyleProfileView } from './views/StyleProfileView';
 import { StorageBackupView } from './views/StorageBackupView';
 import { UploadModal } from './components/UploadModal';
+import { BulkImportModal } from './components/BulkImportModal';
 import { ItemDetailModal } from './components/ItemDetailModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -90,6 +93,8 @@ export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('closet');
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkSession, setBulkSession] = useState<BulkImportSession | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
 
   // Outfit Builder draft state
@@ -121,13 +126,14 @@ export default function App() {
     }, 2800);
   };
 
-  // Load persisted IndexedDB wardrobe on boot
+  // Load persisted IndexedDB wardrobe & any unfinished bulk import session on boot
   useEffect(() => {
     let active = true;
-    loadWardrobeState()
-      .then((loaded) => {
+    Promise.all([loadWardrobeState(), loadBulkImportSession()])
+      .then(([loaded, savedBulk]) => {
         if (!active) return;
         setState(loaded);
+        if (savedBulk) setBulkSession(savedBulk);
         setHydrated(true);
       })
       .catch(() => {
@@ -191,7 +197,11 @@ export default function App() {
 
   // Handlers
   const handleAddItems = (newItems: ClothingItem[]) => {
-    setState((prev) => ({ ...prev, items: [...newItems, ...prev.items] }));
+    setState((prev) => {
+      const existingIds = new Set(prev.items.map((i) => i.id));
+      const uniqueAdded = newItems.filter((item) => !existingIds.has(item.id));
+      return { ...prev, items: [...uniqueAdded, ...prev.items] };
+    });
     showToast(`Added ${newItems.length} piece${newItems.length === 1 ? '' : 's'} to your closet.`);
   };
 
@@ -622,7 +632,9 @@ export default function App() {
             <ClosetView
               items={state.items}
               hasSampleItems={hasSampleItems}
+              pendingBulkSession={bulkSession}
               onOpenUpload={() => setUploadOpen(true)}
+              onOpenBulkImport={() => setBulkOpen(true)}
               onSelectItem={(item) => setSelectedItemId(item.id)}
               onToggleFavorite={handleToggleItemFavorite}
               onRemoveSamples={handleRemoveSamplesRequest}
@@ -830,6 +842,18 @@ export default function App() {
         onSaveItems={handleAddItems}
         aiConfig={aiConfig}
         onOpenAIConnection={() => setAiModalOpen(true)}
+      />
+
+      {/* Sequential AI-Powered Bulk Import Modal */}
+      <BulkImportModal
+        open={bulkOpen}
+        existingItems={state.items}
+        initialSession={bulkSession}
+        aiConfig={aiConfig}
+        onOpenAIConnection={() => setAiModalOpen(true)}
+        onSessionChange={setBulkSession}
+        onSaveItems={handleAddItems}
+        onClose={() => setBulkOpen(false)}
       />
 
       {/* Offline Connectivity Banner */}

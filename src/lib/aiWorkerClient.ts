@@ -152,16 +152,51 @@ export async function testWorkerHealth(workerUrl: string): Promise<{ ok: boolean
   }
 }
 
+export class WorkerApiError extends Error {
+  status: number;
+  code?: string;
+  retryAfterSeconds?: number;
+
+  constructor(
+    message: string,
+    options: { status: number; code?: string; retryAfterSeconds?: number }
+  ) {
+    super(message);
+    this.name = 'WorkerApiError';
+    this.status = options.status;
+    this.code = options.code;
+    this.retryAfterSeconds = options.retryAfterSeconds;
+  }
+}
+
+function parseRetryAfterHeader(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 120) : undefined;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isNaN(dateMs)) {
+    const diffSec = Math.ceil((dateMs - Date.now()) / 1000);
+    return diffSec > 0 ? Math.min(diffSec, 120) : 1;
+  }
+  return undefined;
+}
+
 async function callWorker<T>(
   config: AIConnectionConfig,
   payload: Record<string, unknown>
 ): Promise<T> {
   const check = validateWorkerUrl(config.workerUrl);
   if (!check.valid) {
-    throw new Error(check.error || 'Invalid Worker URL.');
+    throw new WorkerApiError(check.error || 'Invalid Worker URL.', { status: 0, code: 'INVALID_URL' });
   }
   if (!config.accessToken.trim()) {
-    throw new Error('Please enter your personal access token in AI Connection settings first.');
+    throw new WorkerApiError(
+      'Please enter your personal access token in AI Connection settings first.',
+      { status: 401, code: 'MISSING_TOKEN' }
+    );
   }
 
   const resp = await fetch(check.normalized, {
@@ -173,7 +208,7 @@ async function callWorker<T>(
     body: JSON.stringify(payload),
   });
 
-  let body: { ok?: boolean; data?: T; error?: { code?: string; message?: string } } = {};
+  let body: { ok?: boolean; data?: T; error?: { code?: string; message?: string; retryAfter?: number } } = {};
   try {
     body = await resp.json();
   } catch {
@@ -182,26 +217,44 @@ async function callWorker<T>(
 
   if (!resp.ok || !body.ok) {
     const code = body?.error?.code;
+    const retryAfterSeconds =
+      parseRetryAfterHeader(resp.headers.get('Retry-After')) ??
+      (typeof body?.error?.retryAfter === 'number' && body.error.retryAfter > 0
+        ? Math.min(Math.ceil(body.error.retryAfter), 120)
+        : undefined);
+
     if (resp.status === 401 || code === 'UNAUTHORIZED') {
-      throw new Error('Access token was rejected. Check your token in AI Connection settings.');
+      throw new WorkerApiError(
+        'Access token was rejected. Check your token in AI Connection settings.',
+        { status: resp.status, code: code || 'UNAUTHORIZED' }
+      );
     }
     if (resp.status === 403 || code === 'ORIGIN_NOT_ALLOWED') {
-      throw new Error(
-        'This website origin is not allowed by your Worker CORS settings. Use your GitHub Pages site or update ALLOWED_ORIGINS.'
+      throw new WorkerApiError(
+        'This website origin is not allowed by your Worker CORS settings. Use your GitHub Pages site or update ALLOWED_ORIGINS.',
+        { status: resp.status, code: code || 'ORIGIN_NOT_ALLOWED' }
       );
     }
     if (resp.status === 429 || code === 'RATE_LIMITED' || code === 'UPSTREAM_RATE_LIMITED') {
-      throw new Error(
-        body?.error?.message || 'Rate limit reached. Please wait a moment or use the free offline tools.'
+      throw new WorkerApiError(
+        body?.error?.message || 'Rate limit reached. Please wait a moment before retrying.',
+        { status: 429, code: code || 'RATE_LIMITED', retryAfterSeconds: retryAfterSeconds ?? 10 }
       );
     }
-    throw new Error(
-      body?.error?.message || `Worker request failed (${resp.status}). You can continue with offline tools.`
+    if (resp.status === 413 || code === 'PAYLOAD_TOO_LARGE') {
+      throw new WorkerApiError(
+        'Photo was too large for the Worker limit. Try re-uploading a smaller image.',
+        { status: 413, code: code || 'PAYLOAD_TOO_LARGE' }
+      );
+    }
+    throw new WorkerApiError(
+      body?.error?.message || `Worker request failed (${resp.status}). You can continue with offline tools.`,
+      { status: resp.status, code }
     );
   }
 
   if (!body.data) {
-    throw new Error('Worker returned an empty result.');
+    throw new WorkerApiError('Worker returned an empty result.', { status: resp.status, code: 'EMPTY_DATA' });
   }
   return body.data;
 }
@@ -246,20 +299,41 @@ export async function workerIdentifyClothing(
     ? data.occasions.filter((o): o is Occasion => OCCASIONS.includes(o as Occasion))
     : ['Casual'];
 
+  const cleanOptionalBrand = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '';
+    const t = raw.trim();
+    if (!t || /^(unknown|none|n\/a|na|unbranded|not identifiable|not visible|unidentifiable)$/i.test(t)) {
+      return '';
+    }
+    return t;
+  };
+
+  const cleanMaterial = (raw: unknown): string => {
+    if (typeof raw !== 'string') return 'Unknown';
+    const t = raw.trim();
+    if (!t || /^(none|n\/a|na|not identifiable|not visible|unidentifiable)$/i.test(t)) {
+      return 'Unknown';
+    }
+    return t;
+  };
+
   return {
     name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : 'Wardrobe Piece',
     category,
     color,
     secondaryColors: Array.isArray(data.secondaryColors)
-      ? data.secondaryColors.map((c) => String(c)).slice(0, 3)
+      ? data.secondaryColors
+          .map((c) => String(c).trim())
+          .filter((c) => c && !/^(none|n\/a|unknown)$/i.test(c))
+          .slice(0, 3)
       : [],
     pattern: typeof data.pattern === 'string' && data.pattern.trim() ? data.pattern.trim() : 'Solid',
-    material: typeof data.material === 'string' && data.material.trim() ? data.material.trim() : 'Unknown',
+    material: cleanMaterial(data.material),
     style: typeof data.style === 'string' && data.style.trim() ? data.style.trim() : 'Minimalist',
     seasons: seasons.length > 0 ? seasons : (['Spring', 'Fall'] as Season[]),
     occasions: occasions.length > 0 ? occasions : (['Casual'] as Occasion[]),
     formality,
-    brand: typeof data.brand === 'string' ? data.brand.trim() : '',
+    brand: cleanOptionalBrand(data.brand),
     notes: typeof data.notes === 'string' ? data.notes.trim() : '',
   };
 }

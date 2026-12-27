@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Search, SlidersHorizontal, Heart, Plus, X, Upload } from 'lucide-react';
+import { Search, SlidersHorizontal, Heart, Plus, X, Upload, Sparkles } from 'lucide-react';
 import {
   CATEGORIES,
   SEASONS,
   OCCASIONS,
   STYLES,
   COLOR_SWATCHES,
+  type BulkImportSession,
   type ClothingItem,
 } from '../types/wardrobe';
 import { GarmentImage } from '../components/GarmentImage';
@@ -13,7 +14,9 @@ import { GarmentImage } from '../components/GarmentImage';
 interface ClosetViewProps {
   items: ClothingItem[];
   hasSampleItems: boolean;
+  pendingBulkSession: BulkImportSession | null;
   onOpenUpload: () => void;
+  onOpenBulkImport: () => void;
   onSelectItem: (item: ClothingItem) => void;
   onToggleFavorite: (itemId: string) => void;
   onRemoveSamples: () => void;
@@ -22,7 +25,9 @@ interface ClosetViewProps {
 export function ClosetView({
   items,
   hasSampleItems,
+  pendingBulkSession,
   onOpenUpload,
+  onOpenBulkImport,
   onSelectItem,
   onToggleFavorite,
   onRemoveSamples,
@@ -90,8 +95,36 @@ export function ClosetView({
     setOnlyFavorites(false);
   };
 
+  const pendingTotal = pendingBulkSession?.drafts.length ?? 0;
+  const pendingDone = pendingBulkSession?.drafts.filter((d) => d.status === 'done').length ?? 0;
+  const pendingLeft = pendingBulkSession?.drafts.filter((d) => d.status === 'pending' || d.status === 'failed').length ?? 0;
+
   return (
     <div className="space-y-6 animate-panel-in">
+      {/* Unfinished Bulk Import Recovery Banner */}
+      {pendingBulkSession && pendingTotal > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white border border-[#141413] rounded-xl text-xs">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-[#141413]">
+              Unfinished bulk import saved ({pendingDone} of {pendingTotal} analyzed)
+            </p>
+            <p className="text-[#5C5C58]">
+              {pendingLeft > 0
+                ? `${pendingLeft} photo${pendingLeft === 1 ? '' : 's'} left — resume anytime without re-analyzing completed photos.`
+                : 'Ready to review and save your tagged items to your closet.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenBulkImport}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#141413] rounded-lg hover:bg-[#2A2A28] whitespace-nowrap transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Resume Import
+          </button>
+        </div>
+      )}
+
       {/* Slim editorial starter notice */}
       {hasSampleItems && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-[#F0F0EE] border border-[#E5E5E2] rounded-lg text-xs text-[#5C5C58]">
@@ -132,7 +165,16 @@ export function ClosetView({
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenBulkImport}
+              className="min-h-[42px] px-3.5 flex items-center gap-1.5 text-xs font-medium text-white bg-[#141413] rounded-lg hover:bg-[#2A2A28] transition-colors whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Bulk Import with AI
+            </button>
+
             <button
               type="button"
               onClick={() => setOnlyFavorites((v) => !v)}
@@ -293,14 +335,24 @@ export function ClosetView({
           <p className="text-sm text-[#5C5C58] leading-relaxed mb-6">
             Upload photographs of your tops, bottoms, shoes, outerwear, bags, and jewelry. Everything saves privately in your browser for free.
           </p>
-          <button
-            type="button"
-            onClick={onOpenUpload}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#141413] rounded-lg hover:bg-[#2A2A28] transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            Upload Your First Photos
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onOpenBulkImport}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#141413] rounded-lg hover:bg-[#2A2A28] transition-colors"
+            >
+              <Sparkles className="w-4 h-4" />
+              Bulk Import with AI
+            </button>
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-[#141413] bg-white border border-[#E5E5E2] rounded-lg hover:bg-[#F0F0EE] transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              Upload Photos
+            </button>
+          </div>
         </div>
       ) : filteredItems.length === 0 ? (
         <div className="bg-white border border-[#E5E5E2] rounded-xl py-16 px-6 text-center">
