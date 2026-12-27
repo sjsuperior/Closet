@@ -708,6 +708,7 @@ export default function App() {
             <StorageBackupView
               state={state}
               onRestoreBackup={handleRestoreBackup}
+              onUpdateItems={(items) => setState((prev) => ({ ...prev, items }))}
               onRemoveSamples={handleRemoveSamplesRequest}
               onRequestEraseAll={handleEraseAllRequest}
             />

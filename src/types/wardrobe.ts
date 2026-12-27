@@ -84,6 +84,7 @@ export interface ClothingItem {
   occasions: Occasion[];
   formality: Formality;
   brand: string;
+  size?: string;
   notes?: string;
   imageUrl: string;
   favorite?: boolean;

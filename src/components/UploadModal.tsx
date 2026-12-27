@@ -38,6 +38,7 @@ interface DraftUploadItem {
   occasions: Occasion[];
   formality: Formality;
   brand: string;
+  size: string;
   notes: string;
 }
 
@@ -93,6 +94,7 @@ export function UploadModal({
           occasions: ['Casual'],
           formality: 'Casual',
           brand: '',
+          size: '',
           notes: '',
         });
       } catch (err) {
@@ -223,6 +225,7 @@ export function UploadModal({
       occasions: d.occasions.length > 0 ? d.occasions : ['Casual'],
       formality: d.formality,
       brand: d.brand.trim(),
+      size: d.size.trim() || undefined,
       notes: d.notes.trim(),
       imageUrl: d.imageUrl,
       favorite: false,
@@ -488,7 +491,7 @@ export function UploadModal({
                         </select>
                       </label>
 
-                      <label className="block sm:col-span-2">
+                      <label className="block">
                         <span className="block text-xs font-medium text-[#5C5C58] mb-1">
                           Brand <span className="text-[#757570] font-normal">(optional)</span>
                         </span>
@@ -498,6 +501,19 @@ export function UploadModal({
                           onChange={(e) => updateDraft(draft.tempId, { brand: e.target.value })}
                           className="w-full px-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-lg focus:border-[#141413] outline-none"
                           placeholder="e.g., Uniqlo, Zara, Vintage"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="block text-xs font-medium text-[#5C5C58] mb-1">
+                          Size <span className="text-[#757570] font-normal">(optional)</span>
+                        </span>
+                        <input
+                          type="text"
+                          value={draft.size}
+                          onChange={(e) => updateDraft(draft.tempId, { size: e.target.value })}
+                          className="w-full px-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-lg focus:border-[#141413] outline-none"
+                          placeholder="e.g., M, 8, 32x30"
                         />
                       </label>
                     </div>

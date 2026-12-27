@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { X, Heart, Trash2, Layers, MessageSquare, Palette, Loader2, Check } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { X, Heart, Trash2, Layers, MessageSquare, Palette, Loader2, Check, ImagePlus } from 'lucide-react';
 import {
   CATEGORIES,
   COLORS,
@@ -15,6 +15,7 @@ import {
   type Season,
 } from '../types/wardrobe';
 import { GarmentImage } from './GarmentImage';
+import { compressImageFile } from '../lib/imageUtils';
 import {
   workerAnalyzeColorPattern,
   type AIConnectionConfig,
@@ -51,6 +52,7 @@ export function ItemDetailModal({
   const [analyzing, setAnalyzing] = useState(false);
   const [colorReport, setColorReport] = useState<ColorPatternAnalysisResult | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraft(item);
@@ -61,7 +63,27 @@ export function ItemDetailModal({
 
   if (!item || !draft) return null;
 
+  const handlePhotoChange = async (file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setAnalysisError('Please pick a JPG, PNG, or WebP image file.');
+      return;
+    }
+    setAnalysisError(null);
+    try {
+      const compressed = await compressImageFile(file, 900, 0.82);
+      onUpdate({ ...item, imageUrl: compressed });
+      setDraft((prev) => (prev ? { ...prev, imageUrl: compressed } : prev));
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : 'Could not load that photo.');
+    }
+  };
+
   const handleAnalyzeColorPattern = async () => {
+    if (!item.imageUrl) {
+      setAnalysisError('Add a photo to this item first to analyze its color and pattern.');
+      return;
+    }
     if (!aiConfig) {
       onOpenAIConnection();
       return;
@@ -113,6 +135,7 @@ export function ItemDetailModal({
       ...draft,
       name: draft.name.trim() || item.name,
       brand: draft.brand.trim(),
+      size: draft.size?.trim() || undefined,
       material: draft.material.trim() || 'Unknown',
       seasons: draft.seasons.length > 0 ? draft.seasons : ['Spring', 'Fall'],
       occasions: draft.occasions.length > 0 ? draft.occasions : ['Casual'],
@@ -170,6 +193,24 @@ export function ItemDetailModal({
                 alt={item.name}
                 className="aspect-[3/4] rounded-xl w-full"
               />
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  void handlePhotoChange(e.target.files?.[0] || null);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                className="w-full py-2 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#5C5C58] bg-white border border-[#E5E5E2] rounded-lg hover:text-[#141413] hover:border-[#141413] transition-colors"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                {item.imageUrl ? 'Replace photo' : 'Add photo'}
+              </button>
               <div className="grid grid-cols-2 gap-3 text-center pt-1">
                 <div className="py-2.5 bg-[#F8F8F7] rounded-lg">
                   <div className="text-lg font-semibold text-[#141413] tabular-nums">{outfitCount}</div>
@@ -211,10 +252,14 @@ export function ItemDetailModal({
                     <dd className="text-[#141413] font-medium">{item.brand || 'Unbranded'}</dd>
                   </div>
                   <div>
+                    <dt className="text-xs text-[#757570] mb-0.5">Size</dt>
+                    <dd className="text-[#141413] font-medium">{item.size || 'Not set'}</dd>
+                  </div>
+                  <div>
                     <dt className="text-xs text-[#757570] mb-0.5">Seasons</dt>
                     <dd className="text-[#141413] font-medium">{item.seasons.join(', ')}</dd>
                   </div>
-                  <div className="col-span-2">
+                  <div>
                     <dt className="text-xs text-[#757570] mb-0.5">Occasions</dt>
                     <dd className="text-[#141413] font-medium">{item.occasions.join(', ')}</dd>
                   </div>
@@ -284,16 +329,20 @@ export function ItemDetailModal({
                   </button>
                   <button
                     type="button"
-                    disabled={analyzing}
+                    disabled={analyzing || !item.imageUrl}
                     onClick={() => void handleAnalyzeColorPattern()}
-                    className="w-full py-2 px-4 flex items-center justify-center gap-2 text-xs font-medium text-[#5C5C58] bg-[#F8F8F7] border border-[#E5E5E2] rounded-lg hover:text-[#141413] hover:border-[#141413] disabled:opacity-50 transition-colors"
+                    className="w-full py-2 px-4 flex items-center justify-center gap-2 text-xs font-medium text-[#5C5C58] bg-[#F8F8F7] border border-[#E5E5E2] rounded-lg hover:text-[#141413] hover:border-[#141413] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                   >
                     {analyzing ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Palette className="w-3.5 h-3.5" />
                     )}
-                    {aiConfig ? 'Analyze color & pattern (AI)' : 'Connect AI for color & pattern analysis'}
+                    {!item.imageUrl
+                      ? 'Add a photo to analyze color & pattern'
+                      : aiConfig
+                        ? 'Analyze color & pattern (AI)'
+                        : 'Connect AI for color & pattern analysis'}
                   </button>
                 </div>
 
@@ -399,13 +448,23 @@ export function ItemDetailModal({
                       ))}
                     </select>
                   </label>
-                  <label className="block sm:col-span-2">
+                  <label className="block">
                     <span className="block text-xs font-medium text-[#5C5C58] mb-1">Brand</span>
                     <input
                       type="text"
                       value={draft.brand}
                       onChange={(e) => setDraft({ ...draft, brand: e.target.value })}
                       className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-lg focus:border-[#141413] outline-none"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="block text-xs font-medium text-[#5C5C58] mb-1">Size</span>
+                    <input
+                      type="text"
+                      value={draft.size || ''}
+                      onChange={(e) => setDraft({ ...draft, size: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-lg focus:border-[#141413] outline-none"
+                      placeholder="e.g., M, 8, 32x30"
                     />
                   </label>
                   <label className="block sm:col-span-2">
