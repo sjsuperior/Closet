@@ -149,12 +149,30 @@ export interface StylistRecommendedOutfit {
   savedOutfitId?: string;
 }
 
+export interface InspirationKeyPiece {
+  slot: string;
+  description: string;
+}
+
+export interface InspirationAnalysis {
+  overallVibe: string;
+  colorPalette: string[];
+  keyPieces: InspirationKeyPiece[];
+  stylingDetails: string[];
+  suitableOccasions: string[];
+  suitableSeasons: string[];
+  matchedItemIds: string[];
+}
+
 export interface StylistMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   outfits?: StylistRecommendedOutfit[];
+  tips?: string[];
+  inspiration?: InspirationAnalysis;
   weatherUsed?: string;
+  source?: 'offline' | 'qwen';
   createdAt: string;
 }
 

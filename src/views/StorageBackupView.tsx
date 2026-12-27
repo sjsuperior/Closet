@@ -201,20 +201,20 @@ export function StorageBackupView({
         )}
       </section>
 
-      {/* Free Static PWA Alternatives */}
+      {/* Free Static PWA & Optional AI */}
       <section className="bg-white border border-[#E5E5E2] rounded-xl p-6 space-y-3">
         <h3 className="font-editorial text-2xl font-medium text-[#141413]">
-          100% Free, Zero-Backend Features
+          100% Free Hosting &amp; Optional AI
         </h3>
         <ul className="space-y-2.5 text-sm text-[#5C5C58] leading-relaxed list-disc pl-5">
           <li>
-            <strong className="font-medium text-[#141413]">Photo Auto-Tagging (non-AI alternative):</strong> Cloud AI image recognition requires a backend server and API billing, so it was removed. Instead, uploading a photo runs a free in-browser analyzer that samples the garment&apos;s dominant color and reads keywords from the filename. Every detail stays editable.
+            <strong className="font-medium text-[#141413]">Photo Auto-Tagging:</strong> By default, uploading a photo runs a free in-browser color and filename analyzer — nothing leaves your device. If you connect your private Cloudflare Worker, you can click <em>Identify with AI</em> on any individual photo for richer suggestions.
           </li>
           <li>
-            <strong className="font-medium text-[#141413]">Smart Offline Stylist (non-AI alternative):</strong> Cloud AI chat was replaced with a free built-in styling engine that runs locally in your browser. It reads your prompt, checks color harmony, seasonality, occasion, weather, and your Style Profile, and only uses clothes you actually own.
+            <strong className="font-medium text-[#141413]">Offline Stylist &amp; Optional Qwen AI:</strong> The built-in Smart Offline Stylist runs locally anytime and never sends your closet anywhere. When connected via <em>AI Connection</em>, you can switch to Qwen AI for conversational styling, outfit ideas from a compact subset of text labels (no closet photos), or inspiration photo analysis.
           </li>
           <li>
-            <strong className="font-medium text-[#141413]">GitHub Pages Ready &amp; Installable:</strong> There are no servers, databases, or paid Google Cloud dependencies. You can host it free forever on GitHub Pages and install it offline on your phone or computer.
+            <strong className="font-medium text-[#141413]">Private Session Security:</strong> Your personal access token stays in temporary tab memory only and is never saved in GitHub, browser storage, or backup files.
           </li>
         </ul>
       </section>

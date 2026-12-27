@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, Heart, Trash2, Layers, MessageSquare } from 'lucide-react';
+import { X, Heart, Trash2, Layers, MessageSquare, Palette, Loader2, Check } from 'lucide-react';
 import {
   CATEGORIES,
   COLORS,
@@ -15,11 +15,18 @@ import {
   type Season,
 } from '../types/wardrobe';
 import { GarmentImage } from './GarmentImage';
+import {
+  workerAnalyzeColorPattern,
+  type AIConnectionConfig,
+  type ColorPatternAnalysisResult,
+} from '../lib/aiWorkerClient';
 
 interface ItemDetailModalProps {
   item: ClothingItem | null;
   wearCount: number;
   outfitCount: number;
+  aiConfig: AIConnectionConfig | null;
+  onOpenAIConnection: () => void;
   onClose: () => void;
   onUpdate: (updated: ClothingItem) => void;
   onDelete: (itemId: string) => void;
@@ -31,6 +38,8 @@ export function ItemDetailModal({
   item,
   wearCount,
   outfitCount,
+  aiConfig,
+  onOpenAIConnection,
   onClose,
   onUpdate,
   onDelete,
@@ -39,13 +48,49 @@ export function ItemDetailModal({
 }: ItemDetailModalProps) {
   const [draft, setDraft] = useState<ClothingItem | null>(item);
   const [editing, setEditing] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [colorReport, setColorReport] = useState<ColorPatternAnalysisResult | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(item);
     setEditing(false);
+    setColorReport(null);
+    setAnalysisError(null);
   }, [item]);
 
   if (!item || !draft) return null;
+
+  const handleAnalyzeColorPattern = async () => {
+    if (!aiConfig) {
+      onOpenAIConnection();
+      return;
+    }
+    setAnalyzing(true);
+    setAnalysisError(null);
+    try {
+      const result = await workerAnalyzeColorPattern(aiConfig, item.imageUrl);
+      setColorReport(result);
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : 'Unable to analyze color and pattern.');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const applyColorAnalysis = () => {
+    if (!colorReport) return;
+    const validColor = COLORS.includes(colorReport.primaryColor as (typeof COLORS)[number])
+      ? colorReport.primaryColor
+      : item.color;
+    onUpdate({
+      ...item,
+      color: validColor,
+      pattern: colorReport.pattern || item.pattern,
+      notes: colorReport.summary ? [item.notes, colorReport.summary].filter(Boolean).join(' ') : item.notes,
+    });
+    setColorReport(null);
+  };
 
   const toggleSeason = (season: Season) => {
     const exists = draft.seasons.includes(season);
@@ -181,6 +226,39 @@ export function ItemDetailModal({
                   )}
                 </dl>
 
+                {analysisError && (
+                  <p className="text-xs text-[#6B2737] bg-[#FDF2F4] border border-[#EBCAD1] rounded-lg px-3 py-2">
+                    {analysisError}
+                  </p>
+                )}
+
+                {colorReport && (
+                  <div className="bg-[#F8F8F7] border border-[#E5E5E2] rounded-xl p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#141413]">Color &amp; Pattern Analysis</span>
+                      <button
+                        type="button"
+                        onClick={applyColorAnalysis}
+                        className="inline-flex items-center gap-1 font-medium text-[#141413] underline underline-offset-4 hover:text-[#6B2737]"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Apply to item
+                      </button>
+                    </div>
+                    <p className="text-[#5C5C58]">
+                      Primary: <strong className="text-[#141413]">{colorReport.primaryColor}</strong> ({colorReport.undertone} undertone)
+                      {colorReport.secondaryColors.length > 0 && ` · Accents: ${colorReport.secondaryColors.join(', ')}`}
+                    </p>
+                    <p className="text-[#5C5C58]">
+                      Pattern: <strong className="text-[#141413]">{colorReport.pattern}</strong> · Texture: {colorReport.texture}
+                    </p>
+                    {colorReport.pairingColors.length > 0 && (
+                      <p className="text-[#5C5C58]">Pairs well with: {colorReport.pairingColors.join(', ')}</p>
+                    )}
+                    {colorReport.summary && <p className="text-[#5C5C58] leading-relaxed pt-1">{colorReport.summary}</p>}
+                  </div>
+                )}
+
                 <div className="space-y-2.5">
                   <button
                     type="button"
@@ -203,6 +281,19 @@ export function ItemDetailModal({
                   >
                     <Layers className="w-4 h-4" />
                     Open in Outfit Builder
+                  </button>
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={() => void handleAnalyzeColorPattern()}
+                    className="w-full py-2 px-4 flex items-center justify-center gap-2 text-xs font-medium text-[#5C5C58] bg-[#F8F8F7] border border-[#E5E5E2] rounded-lg hover:text-[#141413] hover:border-[#141413] disabled:opacity-50 transition-colors"
+                  >
+                    {analyzing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Palette className="w-3.5 h-3.5" />
+                    )}
+                    {aiConfig ? 'Analyze color & pattern (AI)' : 'Connect AI for color & pattern analysis'}
                   </button>
                 </div>
 

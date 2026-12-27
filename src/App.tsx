@@ -12,6 +12,7 @@ import {
   X,
   Check,
   AlertCircle,
+  KeyRound,
 } from 'lucide-react';
 import {
   getAllItemIdsFromOutfit,
@@ -45,6 +46,12 @@ import { ItemDetailModal } from './components/ItemDetailModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AIConnectionModal } from './components/AIConnectionPanel';
+import {
+  loadSavedWorkerUrl,
+  saveWorkerUrl,
+  type AIConnectionConfig,
+} from './lib/aiWorkerClient';
 
 const NAV_ITEMS: Array<{ id: ActiveView; label: string; icon: typeof Shirt }> = [
   { id: 'closet', label: 'Closet', icon: Shirt },
@@ -70,6 +77,15 @@ export default function App() {
   const [state, setState] = useState<WardrobeState>(() => createInitialWardrobeState());
   const [hydrated, setHydrated] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
+
+  // Worker URL is non-secret; accessToken is strictly held in React memory ONLY (never persisted).
+  const [workerUrl, setWorkerUrl] = useState<string>(() => loadSavedWorkerUrl());
+  const [accessToken, setAccessToken] = useState<string>('');
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const aiConfig: AIConnectionConfig | null = useMemo(
+    () => (workerUrl && accessToken ? { workerUrl, accessToken } : null),
+    [workerUrl, accessToken]
+  );
 
   const [activeView, setActiveView] = useState<ActiveView>('closet');
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
@@ -533,8 +549,21 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-3 border-t border-[#F0F0EE] space-y-2">
+        <div className="p-3 border-t border-[#F0F0EE] space-y-1.5">
           <PWAInstallButton variant="sidebar" />
+          <button
+            type="button"
+            onClick={() => setAiModalOpen(true)}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm rounded-lg text-[#5C5C58] hover:bg-[#F0F0EE] hover:text-[#141413] transition-colors whitespace-nowrap"
+          >
+            <span className="flex items-center gap-3">
+              <KeyRound className="w-4 h-4 stroke-[1.75]" />
+              AI Connection
+            </span>
+            <span className="text-[11px] text-[#757570]">
+              {aiConfig ? 'On' : 'Off'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => setActiveView('storage')}
@@ -627,6 +656,8 @@ export default function App() {
               messages={state.stylistHistory}
               attachedItemIds={stylistAttachedIds}
               pendingPrompt={stylistPendingPrompt}
+              aiConfig={aiConfig}
+              onOpenAIConnection={() => setAiModalOpen(true)}
               onClearPendingPrompt={() => setStylistPendingPrompt(null)}
               onClearAttached={() => setStylistAttachedIds([])}
               onAppendMessages={handleAppendStylistMessages}
@@ -770,18 +801,34 @@ export default function App() {
                 {label}
               </button>
             ))}
-            <div className="pt-2 border-t border-[#F0F0EE]">
+            <div className="pt-2 border-t border-[#F0F0EE] space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreSheetOpen(false);
+                  setAiModalOpen(true);
+                }}
+                className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl text-sm font-medium text-[#141413] hover:bg-[#F0F0EE] transition-colors"
+              >
+                <span className="flex items-center gap-3">
+                  <KeyRound className="w-4 h-4" />
+                  AI Connection
+                </span>
+                <span className="text-xs text-[#757570]">{aiConfig ? 'Connected' : 'Offline only'}</span>
+              </button>
               <PWAInstallButton variant="sidebar" />
             </div>
           </div>
         </div>
       )}
 
-      {/* Multi-Photo Upload + Free Local Auto-Tagging Modal */}
+      {/* Multi-Photo Upload + Free Local Auto-Tagging / Opt-In AI Modal */}
       <UploadModal
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         onSaveItems={handleAddItems}
+        aiConfig={aiConfig}
+        onOpenAIConnection={() => setAiModalOpen(true)}
       />
 
       {/* Offline Connectivity Banner */}
@@ -792,11 +839,31 @@ export default function App() {
         item={selectedItem}
         wearCount={selectedItem ? wearCounts[selectedItem.id] || 0 : 0}
         outfitCount={selectedItem ? outfitCounts[selectedItem.id] || 0 : 0}
+        aiConfig={aiConfig}
+        onOpenAIConnection={() => setAiModalOpen(true)}
         onClose={() => setSelectedItemId(null)}
         onUpdate={handleUpdateItem}
         onDelete={handleDeleteItemRequest}
         onAddToBuilder={handleAddItemToBuilder}
         onStyleWithAI={handleStyleItemWithAI}
+      />
+
+      {/* Private Cloudflare Worker AI Connection Modal */}
+      <AIConnectionModal
+        open={aiModalOpen}
+        workerUrl={workerUrl}
+        accessToken={accessToken}
+        onClose={() => setAiModalOpen(false)}
+        onConnect={(url, token) => {
+          setWorkerUrl(url);
+          saveWorkerUrl(url);
+          setAccessToken(token);
+          showToast('Qwen AI connected for this tab session.');
+        }}
+        onDisconnect={() => {
+          setAccessToken('');
+          showToast('Disconnected — offline tools active.');
+        }}
       />
 
       {/* Accessible Confirmation Modal */}

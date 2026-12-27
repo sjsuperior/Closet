@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from 'react';
-import { Upload, X, Loader2, Check, Trash2, AlertCircle } from 'lucide-react';
+import { Upload, X, Loader2, Check, Trash2, AlertCircle, Wand2 } from 'lucide-react';
 import {
   CATEGORIES,
   COLORS,
@@ -17,12 +17,17 @@ import {
 } from '../types/wardrobe';
 import { compressImageFile } from '../lib/imageUtils';
 import { analyzeClothingLocally } from '../lib/localAnalyzer';
+import {
+  workerIdentifyClothing,
+  type AIConnectionConfig,
+} from '../lib/aiWorkerClient';
 
 interface DraftUploadItem {
   tempId: string;
   imageUrl: string;
   fileName: string;
-  status: 'analyzing' | 'ready';
+  status: 'analyzing' | 'ready' | 'ai-loading' | 'ai-done';
+  aiError?: string;
   name: string;
   category: ClothingCategory;
   color: string;
@@ -40,9 +45,17 @@ interface UploadModalProps {
   open: boolean;
   onClose: () => void;
   onSaveItems: (items: ClothingItem[]) => void;
+  aiConfig: AIConnectionConfig | null;
+  onOpenAIConnection: () => void;
 }
 
-export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
+export function UploadModal({
+  open,
+  onClose,
+  onSaveItems,
+  aiConfig,
+  onOpenAIConnection,
+}: UploadModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [drafts, setDrafts] = useState<DraftUploadItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -90,7 +103,7 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
     if (newDrafts.length === 0) return;
     setDrafts((prev) => [...newDrafts, ...prev]);
 
-    // Run 100% free in-browser color sampling + filename keyword detection
+    // Always run 100% free in-browser auto-tagging by default (never sends photos automatically)
     for (const draft of newDrafts) {
       const suggestion = await analyzeClothingLocally(draft.fileName, draft.imageUrl);
       setDrafts((prev) =>
@@ -108,6 +121,57 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
                 seasons: suggestion.seasons,
                 occasions: suggestion.occasions,
                 formality: suggestion.formality,
+              }
+            : d
+        )
+      );
+    }
+  };
+
+  // Explicit opt-in Qwen vision analysis for a single photo
+  const identifyOneWithAI = async (draft: DraftUploadItem) => {
+    if (!aiConfig) {
+      onOpenAIConnection();
+      return;
+    }
+    setDrafts((prev) =>
+      prev.map((d) => (d.tempId === draft.tempId ? { ...d, status: 'ai-loading', aiError: undefined } : d))
+    );
+    try {
+      const result = await workerIdentifyClothing(aiConfig, draft.imageUrl);
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.tempId === draft.tempId
+            ? {
+                ...d,
+                status: 'ai-done',
+                aiError: undefined,
+                name: result.name,
+                category: result.category,
+                color: result.color,
+                pattern: result.pattern,
+                material: result.material,
+                style: result.style,
+                seasons: result.seasons,
+                occasions: result.occasions,
+                formality: result.formality,
+                brand: result.brand,
+                notes: result.notes,
+              }
+            : d
+        )
+      );
+    } catch (err) {
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.tempId === draft.tempId
+            ? {
+                ...d,
+                status: 'ready',
+                aiError:
+                  err instanceof Error
+                    ? `${err.message} Kept local suggestions.`
+                    : 'AI identification failed. Kept local suggestions.',
               }
             : d
         )
@@ -183,7 +247,7 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
     onClose();
   };
 
-  const anyAnalyzing = drafts.some((d) => d.status === 'analyzing');
+  const anyBusy = drafts.some((d) => d.status === 'analyzing' || d.status === 'ai-loading');
 
   return (
     <div
@@ -203,7 +267,7 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
               Add to Your Closet
             </h2>
             <p className="text-xs text-[#757570] mt-0.5">
-              Free offline auto-tagging detects dominant color from each photo and reads clues from filenames. Edit any field below.
+              Photos auto-fill locally for free. Nothing is sent to GroqCloud unless you click &ldquo;Identify with AI&rdquo;.
             </p>
           </div>
           <button
@@ -247,7 +311,7 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
               Select clothing, shoe, bag, or accessory photos
             </p>
             <p className="text-xs text-[#757570] mt-1">
-              Drag &amp; drop multiple images or click to browse · Tip: names like &ldquo;black-leather-boots.jpg&rdquo; auto-fill details even faster
+              Drag &amp; drop multiple images or click to browse · Resized automatically for fast IndexedDB storage
             </p>
           </div>
 
@@ -260,14 +324,14 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
 
           {drafts.length > 0 && (
             <div className="space-y-5">
-              <div className="flex items-center justify-between border-b border-[#E5E5E2] pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E5E2] pb-2">
                 <h3 className="text-sm font-semibold text-[#141413] tabular-nums">
                   Review Items ({drafts.length})
                 </h3>
-                {anyAnalyzing && (
+                {anyBusy && (
                   <span className="flex items-center gap-1.5 text-xs text-[#5C5C58]">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Detecting color &amp; details...
+                    Processing photo...
                   </span>
                 )}
               </div>
@@ -275,7 +339,7 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
               {drafts.map((draft) => (
                 <div
                   key={draft.tempId}
-                  className="grid grid-cols-1 md:grid-cols-[180px_1fr] gap-5 pb-6 border-b border-[#E5E5E2] last:border-b-0 last:pb-0"
+                  className="grid grid-cols-1 md:grid-cols-[190px_1fr] gap-5 pb-6 border-b border-[#E5E5E2] last:border-b-0 last:pb-0"
                 >
                   <div className="space-y-2.5">
                     <div className="aspect-[3/4] rounded-lg overflow-hidden bg-[#F0F0EE] relative">
@@ -284,19 +348,35 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
                         alt={draft.name}
                         className="w-full h-full object-cover"
                       />
-                      {draft.status === 'analyzing' && (
-                        <div className="absolute inset-0 bg-[#141413]/45 flex flex-col items-center justify-center text-white text-xs gap-1.5 px-3 text-center">
+                      {(draft.status === 'analyzing' || draft.status === 'ai-loading') && (
+                        <div className="absolute inset-0 bg-[#141413]/50 flex flex-col items-center justify-center text-white text-xs gap-1.5 px-3 text-center">
                           <Loader2 className="w-5 h-5 animate-spin" />
-                          <span>Reading color...</span>
+                          <span>{draft.status === 'ai-loading' ? 'Asking Qwen Vision...' : 'Reading color...'}</span>
                         </div>
                       )}
                     </div>
+
+                    {/* Explicit opt-in AI identification button */}
+                    <button
+                      type="button"
+                      disabled={draft.status === 'ai-loading' || draft.status === 'analyzing'}
+                      onClick={() => void identifyOneWithAI(draft)}
+                      className="w-full py-1.5 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#141413] bg-white border border-[#E5E5E2] rounded-lg hover:bg-[#F0F0EE] disabled:opacity-40 transition-colors"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      {aiConfig ? 'Identify with AI' : 'Connect AI to Tag'}
+                    </button>
+
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      {draft.status === 'ready' && (
+                      {draft.status === 'ai-done' ? (
                         <span className="flex items-center gap-1 text-[#3C6A4E]">
                           <Check className="w-3.5 h-3.5" />
-                          Auto-filled
+                          AI filled
                         </span>
+                      ) : draft.status === 'ready' ? (
+                        <span className="text-[#757570]">Local fill</span>
+                      ) : (
+                        <span />
                       )}
                       <button
                         type="button"
@@ -310,6 +390,12 @@ export function UploadModal({ open, onClose, onSaveItems }: UploadModalProps) {
                   </div>
 
                   <div className="space-y-4">
+                    {draft.aiError && (
+                      <div className="text-xs text-[#6B2737] bg-[#FDF2F4] border border-[#EBCAD1] rounded-lg px-3 py-2">
+                        {draft.aiError}
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <label className="block sm:col-span-2">
                         <span className="block text-xs font-medium text-[#5C5C58] mb-1">Item Name</span>
