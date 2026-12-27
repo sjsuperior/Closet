@@ -1,0 +1,6 @@
+{
+  "name": "My Virtual Closet",
+  "description": "A free, static, offline-ready Progressive Web App digital wardrobe, visual outfit builder, outfit calendar, and smart local stylist stored in your browser with IndexedDB.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
